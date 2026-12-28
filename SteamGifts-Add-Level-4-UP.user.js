@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         SteamGifts Add Level 4 UP
 // @namespace    http://tampermonkey.net/
-// @version      1.2
+// @version      1.2.1
 // @description  Add Level 4 UP menu item
 // @match        https://www.steamgifts.com/*
 // @grant        none
+// @run-at       document-end
 // @updateURL    https://raw.githubusercontent.com/pig861219/Tampermonkey_Script/main/SteamGifts-Add-Level-4-UP.user.js
 // @downloadURL  https://raw.githubusercontent.com/pig861219/Tampermonkey_Script/main/SteamGifts-Add-Level-4-UP.user.js
 // ==/UserScript==
@@ -89,7 +90,15 @@
     multipleItem.insertAdjacentElement('afterend', newLi);
   }
 
-  window.addEventListener('load', function () {
-    insertMenu ();
-  });
+  // Insert as soon as the DOM is ready, without waiting for images.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', insertMenu, { once: true });
+  } else {
+    insertMenu();
+  }
+
+  // Retry once if the sidebar is created later during page loading.
+  if (document.readyState !== 'complete') {
+    window.addEventListener('load', insertMenu, { once: true });
+  }
 })();

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         巴哈福利社每日助手
 // @namespace    fuli-daily-helper-local
-// @version      0.1.0
-// @description  整理福利社抽獎入口及手動處理紀錄，不代播廣告、不代領獎勵。
+// @version      0.2.0
+// @description  辨識各商品廣告上限、兌換頁狀態及手動處理紀錄，不代播廣告、不代領獎勵。
 // @match        https://fuli.gamer.com.tw/*
 // @run-at       document-idle
 // @grant        none
@@ -17,6 +17,25 @@
     timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
   }).format(new Date());
   const normalize = text => (text || '').replace(/\s+/g, ' ').trim();
+  // Product notices differ; unknown or ambiguous values must remain unknown.
+  const parseLimit = text => {
+    const values = [...normalize(text).normalize('NFKC').matchAll(
+      /每帳號\s*(?:1|一)\s*天\s*上限\s*最多\s*可觀看\s*(\d+)\s*次廣告/g
+    )].map(match => Number(match[1])).filter(n => Number.isSafeInteger(n) && n > 0);
+    const unique = [...new Set(values)];
+    return unique.length === 1 ? unique[0] : null;
+  };
+  const detectStage = text => {
+    const page = normalize(text);
+    if (/請確認本次兌換資訊/.test(page) && /本次消耗/.test(page) && /確認兌換/.test(page))
+      return '兌換確認頁：請核對本次消耗為廣告抽獎券、確認收件資料及注意事項，再自行送出。尚未完成兌換。';
+    if (/目前無廣告可播[，,]?請稍後再試|廣告能量補充中[，,]?請稍後再試/.test(page))
+      return '廣告供應提示：如果畫面跳出此通知，請稍後再試。';
+    if (/是否觀看廣告\s*[?？]/.test(page))
+      return '觀看廣告確認：請自行決定是否播放廣告。';
+    return '';
+  };
+  const visiblePageText = () => document.body?.innerText || '';
   const itemId = href => {
     const url = new URL(href, location.href);
     const id = url.searchParams.get('sn');
@@ -28,9 +47,9 @@
     try {
       const data = JSON.parse(localStorage.getItem(STORE) || '{}');
       if (data && data.date === dateKey() && data.done && typeof data.done === 'object')
-        return data;
+        return { ...data, counts: data.counts && typeof data.counts === 'object' ? data.counts : {} };
     } catch { /* Storage may be unavailable. */ }
-    return { date: dateKey(), done: {} };
+    return { date: dateKey(), done: {}, counts: {} };
   }
 
   function save(data) {
@@ -85,9 +104,38 @@
   };
 
   let message = '';
+  let stageNode, limitNode;
+  let updateTimer = null;
+
+  function updateIndicators() {
+    if (!panel.open || !stageNode?.isConnected) return;
+    const page = visiblePageText();
+    // The product description includes a general no-ad warning, so report
+    // that warning only if it is visible in a distinct dialog, not in the body.
+    const dialogText = [...document.querySelectorAll('[role="dialog"], [id^="dialogify_"]')]
+      .filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden')
+      .map(node => node.innerText || '').join(' ');
+    const form = /請確認本次兌換資訊/.test(page) && /本次消耗/.test(page) && /確認兌換/.test(page);
+    const stage = detectStage(form ? page : dialogText);
+    if (stageNode.textContent !== stage) stageNode.textContent = stage;
+    stageNode.hidden = !stage;
+    if (limitNode?.isConnected) {
+      const id = itemId(location.href);
+      const limit = parseLimit(page);
+      const count = load().counts[id] || 0;
+      const text = limit === null ? `商品廣告上限：未辨識｜手動記錄：${count} 次`
+        : `商品廣告上限：${limit} 次｜手動記錄：${count} 次`;
+      if (limitNode.textContent !== text) limitNode.textContent = text;
+    }
+  }
+
   function render() {
     const data = load();
     section.replaceChildren();
+    stageNode = el('p', '', 'status');
+    stageNode.hidden = true;
+    limitNode = null;
+    section.append(stageNode);
     section.append(el('p', `台灣日期：${data.date}｜手動標記 ${Object.keys(data.done).length} 項`, 'status'));
     const nav = el('div', '', 'actions');
     nav.append(
@@ -101,6 +149,30 @@
     if (currentId) {
       const title = normalize(document.querySelector('h1')?.textContent || document.title);
       section.append(el('p', title));
+      limitNode = el('p', '', 'status');
+      section.append(limitNode);
+      const controls = el('div', '', 'actions');
+      controls.append(
+        button('已確認兌換成功 +1', () => {
+          const latest = load();
+          const limit = parseLimit(visiblePageText());
+          const count = Number(latest.counts[currentId]) || 0;
+          if (limit !== null && count >= limit) {
+            message = '本機紀錄已達商品公告上限；請以站方實際結果為準。';
+          } else if (confirm('確定已在站方確認本次兌換成功？此按鈕只增加本機紀錄。')) {
+            latest.counts[currentId] = count + 1;
+            message = save(latest) ? '本機紀錄已更新。' : '無法儲存本機紀錄。';
+          }
+          render();
+        }),
+        button('修正 -1', () => {
+          const latest = load();
+          latest.counts[currentId] = Math.max(0, (Number(latest.counts[currentId]) || 0) - 1);
+          message = save(latest) ? '本機紀錄已更新。' : '無法儲存本機紀錄。';
+          render();
+        })
+      );
+      section.append(controls);
       const marked = Object.hasOwn(data.done, currentId);
       section.append(el('p', marked ? '今日已標記' : '今日尚未標記', 'status'));
       section.append(el('p', '請在原網頁手動選擇免費兌換、觀看廣告並確認結果。腳本不會操作廣告、驗證或付費按鈕。'));
@@ -134,7 +206,30 @@
 
     section.append(el('p', '紀錄只存在目前瀏覽器，台灣時間每日午夜換日；不是站方的觀看次數、獎勵或重置時間。', 'note'));
     if (message) section.append(el('p', message, 'status'));
+    updateIndicators();
   }
-  panel.addEventListener('toggle', () => { if (panel.open) render(); });
+  const observer = new MutationObserver(() => {
+    if (!panel.open || updateTimer !== null) return;
+    updateTimer = setTimeout(() => {
+      updateTimer = null;
+      updateIndicators();
+    }, 250);
+  });
+  panel.addEventListener('toggle', () => {
+    if (panel.open) {
+      render();
+      observer.observe(document.body, {
+        childList: true, subtree: true, characterData: true,
+        attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden']
+      });
+    } else {
+      observer.disconnect();
+      clearTimeout(updateTimer);
+      updateTimer = null;
+    }
+  });
+  // On a recognized confirmation page, make the manual verification cue visible.
+  const initialText = visiblePageText();
+  if (/請確認本次兌換資訊/.test(initialText) && /確認兌換/.test(initialText)) panel.open = true;
   window.addEventListener('storage', event => { if (event.key === STORE && panel.open) render(); });
 })();

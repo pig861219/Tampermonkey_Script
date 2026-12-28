@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         巴哈福利社每日助手
 // @namespace    fuli-daily-helper-local
-// @version      0.2.0
-// @description  辨識各商品廣告上限、兌換頁狀態及手動處理紀錄，不代播廣告、不代領獎勵。
+// @version      0.3.0
+// @description  辨識廣告上限及兌換頁狀態，從站方兌換紀錄同步本機計數，不代播廣告、不代領獎勵。
 // @match        https://fuli.gamer.com.tw/*
 // @run-at       document-idle
 // @grant        none
@@ -47,14 +47,51 @@
     try {
       const data = JSON.parse(localStorage.getItem(STORE) || '{}');
       if (data && data.date === dateKey() && data.done && typeof data.done === 'object')
-        return { ...data, counts: data.counts && typeof data.counts === 'object' ? data.counts : {} };
+        return { ...data, counts: data.counts && typeof data.counts === 'object' ? data.counts : {}, verified: data.verified && typeof data.verified === 'object' ? data.verified : null };
     } catch { /* Storage may be unavailable. */ }
-    return { date: dateKey(), done: {}, counts: {} };
+    return { date: dateKey(), done: {}, counts: {}, verified: null };
   }
 
   function save(data) {
     try { localStorage.setItem(STORE, JSON.stringify(data)); return true; }
     catch { return false; }
+  }
+
+  // Count only real ad redemptions visible on the official record page.
+  // Rebuild a snapshot rather than incrementing, so refreshing cannot double count.
+  function countRecordRows(rows, today) {
+    const counts = Object.create(null);
+    let adRows = 0;
+    let invalidRows = 0;
+    for (const row of rows) {
+      const text = normalize(row.text);
+      const time = text.match(/(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}\s+觀看廣告(?:\s|$)/);
+      if (!time && !/觀看廣告\s*$/.test(text)) continue;
+      adRows++;
+      if (!row.id || !time) {
+        invalidRows++;
+        continue;
+      }
+      if (time[1] !== today) continue;
+      counts[row.id] = (counts[row.id] || 0) + 1;
+    }
+    return { counts, adRows, invalidRows };
+  }
+
+  function syncVisibleRecords() {
+    if (location.pathname !== '/record.php') return '';
+    const container = document.querySelector('.record-form');
+    if (!container) return '未找到站方兌換紀錄，未更新計數。';
+    const rows = [...container.querySelectorAll('.rc-row')].map(row => ({
+      id: itemId(row.querySelector('a.itemname-p[href]')?.href || location.href),
+      text: row.querySelector('.form-text')?.innerText || ''
+    }));
+    if (!rows.length) return '沒有可辨識的紀錄列，未更新計數。';
+    const latest = load();
+    const result = countRecordRows(rows, latest.date);
+    if (result.invalidRows) return '有紀錄無法辨識，未覆寫上次同步結果。';
+    latest.verified = { counts: result.counts, at: new Date().toISOString(), rows: rows.length };
+    return save(latest) ? '已同步目前紀錄頁的成功廣告兌換。' : '無法儲存同步結果。';
   }
 
   const host = document.createElement('div');
@@ -103,7 +140,7 @@
     return node;
   };
 
-  let message = '';
+  let message = syncVisibleRecords();
   let stageNode, limitNode;
   let updateTimer = null;
 
@@ -122,9 +159,10 @@
     if (limitNode?.isConnected) {
       const id = itemId(location.href);
       const limit = parseLimit(page);
-      const count = load().counts[id] || 0;
-      const text = limit === null ? `商品廣告上限：未辨識｜手動記錄：${count} 次`
-        : `商品廣告上限：${limit} 次｜手動記錄：${count} 次`;
+      const data = load();
+      const count = data.counts[id] || 0;
+      const actual = data.verified ? (data.verified.counts?.[id] || 0) : null;
+      const text = `商品廣告上限：${limit === null ? '未辨識' : limit + ' 次'}｜站方紀錄：${actual === null ? '未同步' : actual + ' 次'}｜手動記錄：${count} 次`;
       if (limitNode.textContent !== text) limitNode.textContent = text;
     }
   }
@@ -140,13 +178,17 @@
     const nav = el('div', '', 'actions');
     nav.append(
       link('商品列表', '/shop.php'),
-      link('兌換紀錄', '/record.php'),
+      link('兌換紀錄／同步', '/record.php'),
       link('福利社首頁', '/')
     );
     section.append(nav);
 
     const currentId = itemId(location.href);
-    if (currentId) {
+    if (location.pathname === '/record.php') {
+      section.append(el('p', '此頁僅讀取站方已成功兌換的可見紀錄；重新開啟或同步不會重複加總。'));
+      section.append(button('重新同步目前紀錄', () => { message = syncVisibleRecords(); render(); }));
+      if (data.verified) section.append(el('p', `今日已同步 ${Object.values(data.verified.counts || {}).reduce((a,b)=>a+b,0)} 筆廣告兌換。`, 'status'));
+    } else if (currentId) {
       const title = normalize(document.querySelector('h1')?.textContent || document.title);
       section.append(el('p', title));
       limitNode = el('p', '', 'status');
@@ -193,18 +235,19 @@
         if (!id || !/參加抽獎|抽抽樂/.test(text) || seen.has(id)) continue;
         seen.add(id);
         const marked = Object.hasOwn(data.done, id);
-        entries.push({ id, text, href: a.href, marked });
+        const actual = data.verified ? (data.verified.counts?.[id] || 0) : null;
+        entries.push({ id, text, href: a.href, marked, actual });
       }
       entries.sort((a, b) => Number(a.marked) - Number(b.marked));
       section.append(el('p', '目前頁面的抽抽樂商品（不代表必定有免費廣告）'));
       if (!entries.length) section.append(el('p', '此頁沒有找到抽抽樂商品；可前往商品列表。'));
       for (const item of entries) {
         const label = item.text.split(/人氣|商品數量|活動時間|抽抽樂|參加抽獎/)[0].trim() || item.text;
-        section.append(link((item.marked ? '✓ ' : '') + label, item.href, 'item' + (item.marked ? ' done' : '')));
+        section.append(link((item.marked ? '✓ ' : '') + label + (item.actual === null ? '' : `｜已記錄 ${item.actual} 次`), item.href, 'item' + (item.marked ? ' done' : '')));
       }
     }
 
-    section.append(el('p', '紀錄只存在目前瀏覽器，台灣時間每日午夜換日；不是站方的觀看次數、獎勵或重置時間。', 'note'));
+    section.append(el('p', '本機紀錄以台灣日期午夜換日；站方紀錄是上次同步時目前可見頁面的成功兌換數，不代表剩餘觀看次數或站方重置時間。', 'note'));
     if (message) section.append(el('p', message, 'status'));
     updateIndicators();
   }
@@ -230,6 +273,6 @@
   });
   // On a recognized confirmation page, make the manual verification cue visible.
   const initialText = visiblePageText();
-  if (/請確認本次兌換資訊/.test(initialText) && /確認兌換/.test(initialText)) panel.open = true;
+  if (location.pathname === '/record.php' || (/請確認本次兌換資訊/.test(initialText) && /確認兌換/.test(initialText))) panel.open = true;
   window.addEventListener('storage', event => { if (event.key === STORE && panel.open) render(); });
 })();

@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         SteamGifts Add Level 4 UP
 // @namespace    http://tampermonkey.net/
-// @version      1.1
+// @version      1.2
 // @description  Add Level 4 UP menu item
 // @match        https://www.steamgifts.com/*
 // @grant        none
+// @updateURL    https://raw.githubusercontent.com/pig861219/Tampermonkey_Script/main/SteamGifts-Add-Level-4-UP.user.js
+// @downloadURL  https://raw.githubusercontent.com/pig861219/Tampermonkey_Script/main/SteamGifts-Add-Level-4-UP.user.js
 // ==/UserScript==
 
 (function () {

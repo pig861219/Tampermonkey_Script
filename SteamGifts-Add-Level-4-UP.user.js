@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SteamGifts Add Level 4 UP
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @description  Add Level 4 UP menu item
 // @match        https://www.steamgifts.com/*
 // @grant        none
@@ -18,6 +18,8 @@
     var newLink;
     var nameDiv;
     var underlineDiv;
+    var caret;
+    var isSelected;
 
     nav = document.querySelector('ul.sidebar__navigation');
     if (!nav) {
@@ -45,13 +47,10 @@
 
     newLi = document.createElement('li');
     newLi.className = 'sidebar__navigation__item';
-    newLi.style.display = 'flex';
-    newLi.style.alignItems = 'center';
 
     newLink = document.createElement('a');
     newLink.className = 'sidebar__navigation__item__link';
     newLink.href = '/giveaways/search?level_min=4';
-    newLink.style.flex = '1';
 
     nameDiv = document.createElement('div');
     nameDiv.className = 'sidebar__navigation__item__name';
@@ -59,6 +58,27 @@
 
     underlineDiv = document.createElement('div');
     underlineDiv.className = 'sidebar__navigation__item__underline';
+
+    isSelected = window.location.pathname === '/giveaways/search' &&
+      new URLSearchParams(window.location.search).get('level_min') === '4';
+
+    if (isSelected) {
+      // Clear the native selection only within the Browse menu.
+      nav.querySelectorAll('li.sidebar__navigation__item.is-selected').forEach(function (li) {
+        li.classList.remove('is-selected');
+        li.querySelectorAll('.fa-caret-right').forEach(function (icon) {
+          icon.remove();
+        });
+      });
+
+      newLi.classList.add('is-selected');
+      newLink.setAttribute('aria-current', 'page');
+
+      caret = document.createElement('i');
+      caret.className = 'fa fa-caret-right';
+      caret.setAttribute('aria-hidden', 'true');
+      newLink.appendChild(caret);
+    }
 
     newLink.appendChild(nameDiv);
     newLink.appendChild(underlineDiv);

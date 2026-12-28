@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         SteamGifts Add Level 4 UP
 // @namespace    http://tampermonkey.net/
-// @version      1.2.1
+// @version      1.2.2
 // @description  Add Level 4 UP menu item
 // @match        https://www.steamgifts.com/*
 // @grant        none
-// @run-at       document-end
+// @run-at       document-start
 // @updateURL    https://raw.githubusercontent.com/pig861219/Tampermonkey_Script/main/SteamGifts-Add-Level-4-UP.user.js
 // @downloadURL  https://raw.githubusercontent.com/pig861219/Tampermonkey_Script/main/SteamGifts-Add-Level-4-UP.user.js
 // ==/UserScript==
@@ -26,7 +26,7 @@
 
     nav = document.querySelector('ul.sidebar__navigation');
     if (!nav) {
-      return;
+      return false;
     }
 
     items = nav.querySelectorAll('li.sidebar__navigation__item');
@@ -40,12 +40,12 @@
     });
 
     if (!multipleItem) {
-      return;
+      return false;
     }
 
     // 避免重複插入
     if (nav.querySelector('a[href="/giveaways/search?level_min=4"]')) {
-      return;
+      return true;
     }
 
     newLi = document.createElement('li');
@@ -88,17 +88,44 @@
     newLi.appendChild(newLink);
 
     multipleItem.insertAdjacentElement('afterend', newLi);
+    return true;
   }
 
-  // Insert as soon as the DOM is ready, without waiting for images.
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', insertMenu, { once: true });
-  } else {
+  var observer;
+  var observerTimeout;
+
+  function stopObserver () {
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    if (observerTimeout !== undefined) {
+      window.clearTimeout(observerTimeout);
+      observerTimeout = undefined;
+    }
+  }
+
+  function onLoad () {
     insertMenu();
+    stopObserver();
   }
 
-  // Retry once if the sidebar is created later during page loading.
-  if (document.readyState !== 'complete') {
-    window.addEventListener('load', insertMenu, { once: true });
+  // The sidebar may already exist if the script is injected late.
+  if (insertMenu() || document.readyState === 'complete') {
+    return;
   }
+
+  // Watch only for DOM additions/removals, not attribute or text changes.
+  observer = new MutationObserver(function () {
+    if (insertMenu()) {
+      stopObserver();
+      window.removeEventListener('load', onLoad);
+    }
+  });
+  observer.observe(document, { childList: true, subtree: true });
+
+  // Avoid monitoring indefinitely on pages without the Browse menu.
+  // Keep a final one-time load fallback if the observer times out.
+  window.addEventListener('load', onLoad, { once: true });
+  observerTimeout = window.setTimeout(stopObserver, 10000);
 })();

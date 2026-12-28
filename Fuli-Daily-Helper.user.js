@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         巴哈福利社每日助手
 // @namespace    fuli-daily-helper-local
-// @version      0.3.0
-// @description  辨識廣告上限及兌換頁狀態，從站方兌換紀錄同步本機計數，不代播廣告、不代領獎勵。
+// @version      0.4.0
+// @description  辨識成功頁並在手動免費兌換後返回商品，從站方紀錄同步計數，不代播廣告、不代領獎勵。
 // @match        https://fuli.gamer.com.tw/*
 // @run-at       document-idle
 // @grant        none
@@ -42,6 +42,52 @@
     return url.origin === location.origin && url.pathname === '/shop_detail.php'
       && /^\d+$/.test(id || '') ? id : null;
   };
+
+  const PENDING = 'fuli-daily-helper:pending-redemption';
+  const RETURN_HINT = 'fuli-daily-helper:return-hint';
+  const PENDING_TTL = 10 * 60 * 1000;
+
+  function redemptionId(href, path, param, expected) {
+    const url = new URL(href, location.href);
+    const id = url.searchParams.get('sn');
+    return url.origin === location.origin && url.pathname === path
+      && url.searchParams.get(param) === expected && /^\d+$/.test(id || '') ? id : null;
+  }
+  function successId(href, text) {
+    return /兌換抽獎資格成功\s*[！!]/.test(normalize(text))
+      ? redemptionId(href, '/message_done.php', 'type', '3') : null;
+  }
+  function matchedPending(id, pending, now) {
+    return !!(id && pending?.id === id && Number.isFinite(pending.at)
+      && now >= pending.at && now - pending.at <= PENDING_TTL);
+  }
+
+  function getSession(key) {
+    try { return JSON.parse(sessionStorage.getItem(key) || 'null'); }
+    catch { return null; }
+  }
+  function putSession(key, value) {
+    try { sessionStorage.setItem(key, JSON.stringify(value)); }
+    catch { /* Fail closed if storage is disabled. */ }
+  }
+  function clearSession(key) {
+    try { sessionStorage.removeItem(key); } catch { /* No state to use. */ }
+  }
+
+  // Observe a real user's own final confirmation; never click or submit it.
+  if (redemptionId(location.href, '/buyD.php', 'ad', '1')) {
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || !(event.target instanceof Element)) return;
+      const target = event.target.closest('a,button');
+      if (!target || normalize(target.innerText) !== '確認兌換') return;
+      const id = redemptionId(location.href, '/buyD.php', 'ad', '1');
+      const page = normalize(visiblePageText());
+      if (id && document.querySelector('#agree-confirm')?.checked
+          && /本次消耗\s*[▪・:：]?\s*廣告抽獎券/.test(page)) {
+        putSession(PENDING, { id, at: Date.now() });
+      }
+    }, true);
+  }
 
   function load() {
     try {
@@ -141,6 +187,15 @@
   };
 
   let message = syncVisibleRecords();
+  let returnTimer = null;
+  let handledSuccess = false;
+  let successProduct = null;
+  const initialHint = getSession(RETURN_HINT);
+  if (initialHint && matchedPending(itemId(location.href), initialHint, Date.now())) {
+    message = '已返回原商品頁；剛才顯示兌換成功。請同步站方兌換紀錄核對次數。';
+    clearSession(RETURN_HINT);
+    panel.open = true;
+  }
   let stageNode, limitNode;
   let updateTimer = null;
 
@@ -153,7 +208,8 @@
       .filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden')
       .map(node => node.innerText || '').join(' ');
     const form = /請確認本次兌換資訊/.test(page) && /本次消耗/.test(page) && /確認兌換/.test(page);
-    const stage = detectStage(form ? page : dialogText);
+    const doneId = successId(location.href, page);
+    const stage = doneId ? '站方顯示兌換抽獎資格成功；實際次數仍以兌換紀錄為準。' : detectStage(form ? page : dialogText);
     if (stageNode.textContent !== stage) stageNode.textContent = stage;
     stageNode.hidden = !stage;
     if (limitNode?.isConnected) {
@@ -184,7 +240,21 @@
     section.append(nav);
 
     const currentId = itemId(location.href);
-    if (location.pathname === '/record.php') {
+    const doneId = successId(location.href, visiblePageText());
+    if (doneId) {
+      section.append(el('p', '兌換成功頁已辨識。重新整理此頁不會新增任何計數。', 'status'));
+      const successActions = el('div', '', 'actions');
+      successActions.append(link('返回原商品', '/shop_detail.php?sn=' + doneId));
+      if (returnTimer !== null) {
+        successActions.append(button('取消自動返回', () => {
+          clearTimeout(returnTimer);
+          returnTimer = null;
+          message = '已取消自動返回。';
+          render();
+        }));
+      }
+      section.append(successActions);
+    } else if (location.pathname === '/record.php') {
       section.append(el('p', '此頁僅讀取站方已成功兌換的可見紀錄；重新開啟或同步不會重複加總。'));
       section.append(button('重新同步目前紀錄', () => { message = syncVisibleRecords(); render(); }));
       if (data.verified) section.append(el('p', `今日已同步 ${Object.values(data.verified.counts || {}).reduce((a,b)=>a+b,0)} 筆廣告兌換。`, 'status'));
@@ -271,6 +341,41 @@
       updateTimer = null;
     }
   });
+  // A directly visited success URL is not proof of a transaction. Only
+  // auto-return after a matching trusted manual confirmation in this tab.
+  function handleSuccess() {
+    if (handledSuccess) return;
+    const id = successId(location.href, visiblePageText());
+    if (!id) return;
+    handledSuccess = true;
+    successProduct = id;
+    const pending = getSession(PENDING);
+    clearSession(PENDING);
+    if (matchedPending(id, pending, Date.now())) {
+      message = '本次手動免費兌換已顯示成功，5 秒後返回原商品；可取消。';
+      returnTimer = setTimeout(() => {
+        returnTimer = null;
+        if (successId(location.href, visiblePageText()) !== successProduct) return;
+        putSession(RETURN_HINT, { id: successProduct, at: Date.now() });
+        location.assign('/shop_detail.php?sn=' + successProduct);
+      }, 5000);
+    } else {
+      message = '辨識到成功頁，但無法核對同一分頁的手動確認；不自動返回或計數。';
+    }
+    panel.open = true;
+    render();
+  }
+  if (location.pathname === '/message_done.php') {
+    handleSuccess();
+    if (!handledSuccess) {
+      const successObserver = new MutationObserver(() => {
+        handleSuccess();
+        if (handledSuccess) successObserver.disconnect();
+      });
+      successObserver.observe(document.body, {childList:true, subtree:true, characterData:true});
+      setTimeout(() => successObserver.disconnect(), 10000);
+    }
+  }
   // On a recognized confirmation page, make the manual verification cue visible.
   const initialText = visiblePageText();
   if (location.pathname === '/record.php' || (/請確認本次兌換資訊/.test(initialText) && /確認兌換/.test(initialText))) panel.open = true;
